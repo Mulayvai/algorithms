@@ -1,0 +1,22 @@
+{
+    "batch_size": 200,
+    "max_retries": 3,
+    "dry_run": false,
+    "continue_on_error": true,
+    "log_dir": "migration_logs",
+    "export_errors": true,
+    "upsert_external_id_field": null,
+    "object_order": ["Account", "Contact", "Opportunity"],
+    "source": {
+        "username": "admin@source-org.com",
+        "password": "your_password",
+        "security_token": "your_security_token",
+        "domain": "test"
+    },
+    "destination": {
+        "username": "admin@dest-org.com",
+        "password": "your_password",
+        "security_token": "your_security_token",
+        "domain": "test"
+    }
+}
