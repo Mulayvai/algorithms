@@ -1,7 +1,9 @@
 """CSV report generator for migration output.
 
-Generates CSV files with source data, target data, migration status,
-and per-field failure comments for review and analysis.
+Generates three types of CSV reports:
+1. Migration report — source/target data with per-field failure comments (AC01, AC02)
+2. Reconciliation report — field-level source vs target comparison (AC03)
+3. Audit log — every field-level action during migration (AC03)
 """
 
 from __future__ import annotations
@@ -10,7 +12,6 @@ import csv
 import json
 import logging
 from datetime import datetime
-from io import StringIO
 from pathlib import Path
 from typing import Any
 
@@ -34,18 +35,20 @@ def generate_migration_csv(
 ) -> Path:
     """Generate a CSV report with source/target data and failure comments.
 
-    Output columns:
-    - Source field columns (prefixed with 'Source_')
-    - Target field columns (prefixed with 'Target_')
-    - __record_id: Source record Id
-    - __migration_status: SUCCESS / FAILED / WARNING / FLAGGED
-    - __migration_comments: Semicolon-separated failure/warning reasons
-    - __migration_flags: Any flag codes (e.g., ABR_NOT_REGISTERED)
+    Output CSV columns:
+    ┌────────────────────────────────────────────────────────────────┐
+    │ __record_id                                                     │
+    │ Source_<field1>, Source_<field2>, ...    (all source fields)     │
+    │ Target_<field1>, Target_<field2>, ...    (all target fields)     │
+    │ __migration_status      SUCCESS | FAILED | FLAGGED | WARNING   │
+    │ __migration_comments    Semicolon-separated failure reasons     │
+    │ __migration_flags       Field flag codes (e.g. ABR_NOT_REG..)  │
+    └────────────────────────────────────────────────────────────────┘
 
     Args:
-        records: List of MigrationRecord objects (all statuses).
-        config: The MigrationConfig with field mapping info.
-        output_dir: Directory to write the CSV file.
+        records: All MigrationRecord objects (every status).
+        config: MigrationConfig with field mapping definitions.
+        output_dir: Directory for the output file.
         object_name: Used in the filename.
 
     Returns:
@@ -56,7 +59,6 @@ def generate_migration_csv(
     timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
     csv_file = output_path / f"{object_name}_migration_report_{timestamp}.csv"
 
-    # Determine column headers from field mappings
     source_fields = _get_ordered_source_fields(records, config)
     target_fields = _get_ordered_target_fields(config)
 
@@ -70,10 +72,8 @@ def generate_migration_csv(
     with open(csv_file, "w", newline="", encoding="utf-8") as f:
         writer = csv.writer(f)
         writer.writerow(headers)
-
         for record in records:
-            row = _build_row(record, source_fields, target_fields)
-            writer.writerow(row)
+            writer.writerow(_build_row(record, source_fields, target_fields))
 
     logger.info(f"Migration CSV report written: {csv_file} ({len(records)} records)")
     return csv_file
@@ -85,21 +85,10 @@ def generate_reconciliation_csv(
     output_dir: str | Path = "migration_output",
     object_name: str = "migration",
 ) -> Path:
-    """Generate a reconciliation report comparing source and target values.
+    """Generate a reconciliation report comparing source and target values (AC03).
 
-    Output columns:
-    - record_id
-    - field_name
-    - source_value
-    - target_value
-    - match (True/False)
-    - notes
-
-    Args:
-        records: List of processed MigrationRecord objects.
-        config: The MigrationConfig with field mapping info.
-        output_dir: Directory to write the CSV file.
-        object_name: Used in the filename.
+    For each record and each mapped field, outputs whether the source and target
+    values match. Mismatches are annotated with the reason (derived, lost, changed).
 
     Returns:
         Path to the reconciliation CSV file.
@@ -109,7 +98,6 @@ def generate_reconciliation_csv(
     timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
     csv_file = output_path / f"{object_name}_reconciliation_{timestamp}.csv"
 
-    # Build source->target field map
     field_map = {}
     for mapping in config.field_mappings:
         field_map[mapping.source_field] = mapping.destination_field
@@ -125,7 +113,6 @@ def generate_reconciliation_csv(
                 src_val = record.source_data.get(src_field)
                 tgt_val = record.transformed_data.get(tgt_field)
 
-                # Normalize for comparison
                 src_str = _normalize_value(src_val)
                 tgt_str = _normalize_value(tgt_val)
                 is_match = src_str == tgt_str
@@ -138,6 +125,13 @@ def generate_reconciliation_csv(
                         notes = "Value lost in transformation"
                     else:
                         notes = "Value changed during transformation"
+
+                    # Add field-specific comments if available
+                    field_comments = record.field_comments.get(
+                        tgt_field, record.field_comments.get(src_field, [])
+                    )
+                    if field_comments:
+                        notes += f" | {'; '.join(field_comments)}"
 
                 writer.writerow([
                     record.source_id,
@@ -157,15 +151,10 @@ def generate_audit_csv(
     output_dir: str | Path = "migration_output",
     object_name: str = "migration",
 ) -> Path:
-    """Generate an audit log CSV.
+    """Generate an audit log CSV (AC03).
 
-    Each entry should have:
-        timestamp, record_id, field, action, source_value, target_value, rule, comment
-
-    Args:
-        audit_entries: List of audit log dicts.
-        output_dir: Output directory.
-        object_name: Used in filename.
+    Each entry tracks a field-level action:
+    timestamp | record_id | field | action | source_value | target_value | rule | comment
 
     Returns:
         Path to the audit CSV file.
@@ -175,7 +164,10 @@ def generate_audit_csv(
     timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
     csv_file = output_path / f"{object_name}_audit_log_{timestamp}.csv"
 
-    headers = ["timestamp", "record_id", "field", "action", "source_value", "target_value", "rule", "comment"]
+    headers = [
+        "timestamp", "record_id", "field", "action",
+        "source_value", "target_value", "rule", "comment",
+    ]
 
     with open(csv_file, "w", newline="", encoding="utf-8") as f:
         writer = csv.DictWriter(f, fieldnames=headers, extrasaction="ignore")
@@ -187,15 +179,15 @@ def generate_audit_csv(
     return csv_file
 
 
+# ─── INTERNAL HELPERS ────────────────────────────────────────────
+
 def _get_ordered_source_fields(
     records: list[MigrationRecord], config: MigrationConfig
 ) -> list[str]:
     """Get ordered list of source field names."""
-    # Start with fields from mappings
     fields = [m.source_field for m in config.field_mappings]
-    # Add any extra fields found in records (preserving order, deduplicating)
     seen = set(fields)
-    for record in records[:1]:  # Just check first record for extra fields
+    for record in records[:1]:
         for key in record.source_data:
             if key not in seen and not key.startswith("__"):
                 fields.append(key)
@@ -205,8 +197,8 @@ def _get_ordered_source_fields(
 
 def _get_ordered_target_fields(config: MigrationConfig) -> list[str]:
     """Get ordered list of target field names from mappings."""
-    seen = set()
-    fields = []
+    seen: set[str] = set()
+    fields: list[str] = []
     for m in config.field_mappings:
         if m.destination_field not in seen:
             fields.append(m.destination_field)
@@ -220,40 +212,24 @@ def _build_row(
     target_fields: list[str],
 ) -> list[str]:
     """Build a CSV row for a single MigrationRecord."""
-    # Record ID
     row = [record.source_id]
 
     # Source values
-    for field in source_fields:
-        val = record.source_data.get(field)
-        row.append(_format_value(val))
+    for fld in source_fields:
+        row.append(_format_value(record.source_data.get(fld)))
 
     # Target values
-    for field in target_fields:
-        val = record.transformed_data.get(field)
-        row.append(_format_value(val))
+    for fld in target_fields:
+        row.append(_format_value(record.transformed_data.get(fld)))
 
     # Status
-    status = _determine_status(record)
-    row.append(status)
+    row.append(_determine_status(record))
 
-    # Comments (combine errors + warnings + transform comments)
-    comments = []
-    comments.extend(record.errors)
-    comments.extend([f"WARNING: {w}" for w in record.warnings])
+    # Comments — use the record's built-in aggregation
+    row.append(record.all_comments)
 
-    # Include any transform-specific comments stored in source_data
-    transform_comments = record.source_data.get("__transform_comments", {})
-    for field_name, field_comments in transform_comments.items():
-        for comment in field_comments:
-            comments.append(f"{field_name}: {comment}")
-
-    row.append("; ".join(comments))
-
-    # Flags
-    transform_flags = record.source_data.get("__transform_flags", {})
-    flags = [f"{k}={v}" for k, v in transform_flags.items() if v]
-    row.append("; ".join(flags))
+    # Flags — use the record's built-in aggregation
+    row.append(record.all_flags)
 
     return row
 
@@ -264,22 +240,14 @@ def _determine_status(record: MigrationRecord) -> str:
         return STATUS_FAILED
     if record.status == "skipped":
         return STATUS_SKIPPED
-
-    # Check for flags
-    flags = record.source_data.get("__transform_flags", {})
-    if any(v for v in flags.values()):
-        if record.warnings:
-            return STATUS_WARNING
+    if record.field_flags:
         return STATUS_FLAGGED
-
     if record.warnings:
         return STATUS_WARNING
-
     return STATUS_SUCCESS
 
 
 def _format_value(value: Any) -> str:
-    """Format a value for CSV output."""
     if value is None:
         return ""
     if isinstance(value, dict):
@@ -288,7 +256,6 @@ def _format_value(value: Any) -> str:
 
 
 def _normalize_value(value: Any) -> str:
-    """Normalize a value for comparison."""
     if value is None:
         return ""
     return str(value).strip()

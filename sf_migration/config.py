@@ -31,6 +31,47 @@ class SalesforceEnvConfig:
 
 
 @dataclass
+class ABRConfig:
+    """Configuration for Australian Business Register API access."""
+
+    guid: str = ""
+    cache_ttl_seconds: int = 3600
+    timeout_seconds: int = 30
+    max_retries: int = 3
+
+    @classmethod
+    def from_env(cls) -> ABRConfig:
+        return cls(
+            guid=os.getenv("ABR_GUID", ""),
+            cache_ttl_seconds=int(os.getenv("ABR_CACHE_TTL", "3600")),
+            timeout_seconds=int(os.getenv("ABR_TIMEOUT", "30")),
+            max_retries=int(os.getenv("ABR_MAX_RETRIES", "3")),
+        )
+
+
+@dataclass
+class ContentVersionConfig:
+    """Configuration for loading Excel from Salesforce ContentVersion."""
+
+    title: str = ""
+    content_version_id: str = ""
+    file_extension: str = "xlsx"
+
+
+@dataclass
+class BatchMigrationConfig:
+    """Configuration specific to the batch migration runner."""
+
+    object_name: str = "Account"
+    where_clause: str = ""
+    idempotency_field: str = ""
+    flag_field: str = "Migration_Status__c"
+    flag_value_unregistered: str = "ABR_NOT_REGISTERED"
+    output_dir: str = "migration_output"
+    force_rerun: bool = False
+
+
+@dataclass
 class MigrationSettings:
     """Global migration settings."""
 
@@ -46,6 +87,9 @@ class MigrationSettings:
 
     source: SalesforceEnvConfig = field(default_factory=SalesforceEnvConfig)
     destination: SalesforceEnvConfig = field(default_factory=SalesforceEnvConfig)
+    abr: ABRConfig = field(default_factory=ABRConfig)
+    content_version: ContentVersionConfig = field(default_factory=ContentVersionConfig)
+    batch_migration: BatchMigrationConfig = field(default_factory=BatchMigrationConfig)
 
     @classmethod
     def from_file(cls, path: str | Path) -> MigrationSettings:
@@ -87,6 +131,37 @@ class MigrationSettings:
         else:
             settings.destination = SalesforceEnvConfig.from_env("SF_DEST_")
 
+        if "abr" in data:
+            abr = data["abr"]
+            settings.abr = ABRConfig(
+                guid=abr.get("guid", ""),
+                cache_ttl_seconds=abr.get("cache_ttl_seconds", 3600),
+                timeout_seconds=abr.get("timeout_seconds", 30),
+                max_retries=abr.get("max_retries", 3),
+            )
+        else:
+            settings.abr = ABRConfig.from_env()
+
+        if "content_version" in data:
+            cv = data["content_version"]
+            settings.content_version = ContentVersionConfig(
+                title=cv.get("title", ""),
+                content_version_id=cv.get("content_version_id", ""),
+                file_extension=cv.get("file_extension", "xlsx"),
+            )
+
+        if "migration" in data:
+            mg = data["migration"]
+            settings.batch_migration = BatchMigrationConfig(
+                object_name=mg.get("object_name", "Account"),
+                where_clause=mg.get("where_clause", ""),
+                idempotency_field=mg.get("idempotency_field", ""),
+                flag_field=mg.get("flag_field", "Migration_Status__c"),
+                flag_value_unregistered=mg.get("flag_value_unregistered", "ABR_NOT_REGISTERED"),
+                output_dir=mg.get("output_dir", "migration_output"),
+                force_rerun=mg.get("force_rerun", False),
+            )
+
         return settings
 
     @classmethod
@@ -95,4 +170,5 @@ class MigrationSettings:
         return cls(
             source=SalesforceEnvConfig.from_env("SF_SOURCE_"),
             destination=SalesforceEnvConfig.from_env("SF_DEST_"),
+            abr=ABRConfig.from_env(),
         )

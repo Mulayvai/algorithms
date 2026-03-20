@@ -225,11 +225,92 @@ def batch_migrate(
 @cli.command()
 @click.argument("output_file", type=click.Path(), default="migration_template.xlsx")
 def template(output_file: str) -> None:
-    """Generate a sample Excel template."""
+    """Generate a generic sample Excel template."""
     from sf_migration.parsers.template_generator import generate_template
 
     generate_template(output_file)
     click.echo(f"Template generated: {output_file}")
+
+
+@cli.command("account-template")
+@click.argument("output_file", type=click.Path(), default="account_migration_template.xlsx")
+def account_template(output_file: str) -> None:
+    """Generate an Account migration Excel template with ABN/ACN rules.
+
+    Creates a pre-configured Excel workbook with:
+    - ABN/ACN field mappings using custom ABR transforms
+    - ABN modulus 89 and ACN checksum validation rules
+    - Standard Account field mappings
+    - Reference sheet with ABN/ACN validation and transform logic
+    """
+    from sf_migration.parsers.account_template import generate_account_template
+
+    generate_account_template(output_file)
+    click.echo(f"Account migration template generated: {output_file}")
+    click.echo("Sheets: Field Mappings | Validation Rules | Transformation Rules | Reference")
+
+
+@cli.command("run")
+@click.option("--config", "-c", required=True, type=click.Path(exists=True), help="JSON config file")
+@click.option("--excel-file", "-e", type=click.Path(exists=True), help="Local Excel mapping file")
+@click.option("--object", "object_name", help="SObject API name (overrides config)")
+@click.option("--where", "where_clause", help="SOQL WHERE clause (overrides config)")
+@click.option("--dry-run", is_flag=True, help="Validate only, no SF connection")
+@click.option("--force", is_flag=True, help="Force re-run, skip idempotency")
+@click.option("--batch-size", type=int, help="Override batch size from config")
+@click.option("--output-dir", help="Override output directory from config")
+@click.option("--verbose", "-v", is_flag=True, help="Enable debug logging")
+def run_cmd(
+    config: str,
+    excel_file: str | None,
+    object_name: str | None,
+    where_clause: str | None,
+    dry_run: bool,
+    force: bool,
+    batch_size: int | None,
+    output_dir: str | None,
+    verbose: bool,
+) -> None:
+    """Run end-to-end migration using config file (recommended).
+
+    This is the primary command for running migrations. It reads all settings
+    from the JSON config file and supports ContentVersion Excel download,
+    ABR integration, and full CSV reporting.
+
+    Example:
+        sf-migrate run --config config.json --dry-run
+        sf-migrate run --config config.json --object Account --where "Type='Customer'"
+    """
+    from sf_migration.run_migration import main as run_main
+
+    # Build sys.argv for the argparse-based runner
+    argv = ["--config", config]
+    if excel_file:
+        argv.extend(["--excel-file", excel_file])
+    if object_name:
+        argv.extend(["--object", object_name])
+    if where_clause:
+        argv.extend(["--where", where_clause])
+    if dry_run:
+        argv.append("--dry-run")
+    if force:
+        argv.append("--force")
+    if batch_size:
+        argv.extend(["--batch-size", str(batch_size)])
+    if output_dir:
+        argv.extend(["--output-dir", output_dir])
+    if verbose:
+        argv.append("--verbose")
+
+    import sys as _sys
+    original_argv = _sys.argv
+    _sys.argv = ["sf-migrate-run"] + argv
+    try:
+        exit_code = run_main()
+        if exit_code:
+            _sys.exit(exit_code)
+    finally:
+        _sys.argv = original_argv
 
 
 def main() -> None:

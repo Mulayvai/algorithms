@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from datetime import datetime
 from enum import Enum
 from typing import Any
 
@@ -39,6 +40,19 @@ class ValidationType(str, Enum):
     RANGE = "range"
     CUSTOM = "custom"
     CROSS_FIELD = "cross_field"
+
+
+class MigrationStatus(str, Enum):
+    """Status of a migration record through the pipeline."""
+
+    PENDING = "pending"
+    PREPROCESSED = "preprocessed"
+    TRANSFORMED = "transformed"
+    VALIDATED = "validated"
+    MIGRATED = "migrated"
+    FAILED = "failed"
+    SKIPPED = "skipped"
+    FLAGGED = "flagged"
 
 
 @dataclass
@@ -110,6 +124,36 @@ class MigrationConfig:
 
 
 @dataclass
+class AuditEntry:
+    """A single audit log entry tracking a field-level action during migration."""
+
+    timestamp: str = ""
+    record_id: str = ""
+    field: str = ""
+    action: str = ""  # preprocess | validate | transform | flag | skip | null_assign
+    source_value: str = ""
+    target_value: str = ""
+    rule: str = ""
+    comment: str = ""
+
+    def __post_init__(self) -> None:
+        if not self.timestamp:
+            self.timestamp = datetime.now().isoformat()
+
+    def to_dict(self) -> dict[str, str]:
+        return {
+            "timestamp": self.timestamp,
+            "record_id": self.record_id,
+            "field": self.field,
+            "action": self.action,
+            "source_value": self.source_value,
+            "target_value": self.target_value,
+            "rule": self.rule,
+            "comment": self.comment,
+        }
+
+
+@dataclass
 class MigrationRecord:
     """A single record being migrated, with tracking metadata."""
 
@@ -122,6 +166,33 @@ class MigrationRecord:
     errors: list[str] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
     status: str = "pending"  # pending | transformed | validated | migrated | failed
+    field_comments: dict[str, list[str]] = field(default_factory=dict)
+    field_flags: dict[str, str] = field(default_factory=dict)
+    migration_hash: str = ""
+
+    def add_field_comment(self, field_name: str, comment: str) -> None:
+        """Add a per-field comment for the CSV report."""
+        self.field_comments.setdefault(field_name, []).append(comment)
+
+    def set_field_flag(self, field_name: str, flag: str) -> None:
+        """Set a flag code on a specific field."""
+        self.field_flags[field_name] = flag
+
+    @property
+    def all_comments(self) -> str:
+        """Combine all errors, warnings, and field comments into a single string."""
+        parts = []
+        parts.extend(self.errors)
+        parts.extend([f"WARNING: {w}" for w in self.warnings])
+        for fname, comments in self.field_comments.items():
+            for c in comments:
+                parts.append(f"{fname}: {c}")
+        return "; ".join(parts)
+
+    @property
+    def all_flags(self) -> str:
+        """Combine all field flags into a single string."""
+        return "; ".join(f"{k}={v}" for k, v in self.field_flags.items() if v)
 
 
 @dataclass
@@ -132,5 +203,7 @@ class MigrationResult:
     successful: int = 0
     failed: int = 0
     skipped: int = 0
+    flagged: int = 0
     errors: list[dict[str, Any]] = field(default_factory=list)
     id_mapping: dict[str, str] = field(default_factory=dict)  # source_id -> dest_id
+    output_files: list[str] = field(default_factory=list)

@@ -18,5 +18,25 @@
         "password": "your_password",
         "security_token": "your_security_token",
         "domain": "test"
+    },
+    "abr": {
+        "guid": "YOUR_ABR_GUID_HERE",
+        "cache_ttl_seconds": 3600,
+        "timeout_seconds": 30,
+        "max_retries": 3
+    },
+    "content_version": {
+        "title": "Account_Migration_Mapping_v1.xlsx",
+        "content_version_id": "",
+        "file_extension": "xlsx"
+    },
+    "migration": {
+        "object_name": "Account",
+        "where_clause": "RecordType.DeveloperName = 'New_Dev'",
+        "idempotency_field": "Migration_Hash__c",
+        "flag_field": "Migration_Status__c",
+        "flag_value_unregistered": "ABR_NOT_REGISTERED",
+        "output_dir": "migration_output",
+        "force_rerun": false
     }
 }

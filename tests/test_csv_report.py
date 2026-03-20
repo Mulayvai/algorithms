@@ -43,25 +43,26 @@ def _make_config():
 
 
 def _make_records():
-    return [
-        MigrationRecord(
-            source_id="001ABC",
-            source_object="Account",
-            source_data={"Id": "001ABC", "ABN__c": "83914571673", "ACN__c": "004085616", "Name": "Corp A"},
-            destination_object="Account",
-            transformed_data={"ABN__c": "83914571673", "ACN__c": "004085616", "Name": "Corp A"},
-            status="validated",
-        ),
-        MigrationRecord(
-            source_id="001DEF",
-            source_object="Account",
-            source_data={"Id": "001DEF", "ABN__c": "invalid", "ACN__c": "", "Name": "Corp B"},
-            destination_object="Account",
-            transformed_data={},
-            status="failed",
-            errors=["ABN: Failed modulus 89 check"],
-        ),
-    ]
+    success_rec = MigrationRecord(
+        source_id="001ABC",
+        source_object="Account",
+        source_data={"Id": "001ABC", "ABN__c": "83914571673", "ACN__c": "004085616", "Name": "Corp A"},
+        destination_object="Account",
+        transformed_data={"ABN__c": "83914571673", "ACN__c": "004085616", "Name": "Corp A"},
+        status="validated",
+    )
+
+    failed_rec = MigrationRecord(
+        source_id="001DEF",
+        source_object="Account",
+        source_data={"Id": "001DEF", "ABN__c": "invalid", "ACN__c": "", "Name": "Corp B"},
+        destination_object="Account",
+        transformed_data={},
+        status="failed",
+        errors=["ABN: Failed modulus 89 check"],
+    )
+
+    return [success_rec, failed_rec]
 
 
 class TestMigrationCSV:
@@ -116,6 +117,32 @@ class TestMigrationCSV:
             assert len(failed_row) == 1
             assert "modulus 89" in failed_row[0]["__migration_comments"]
 
+    def test_flagged_record_status(self):
+        """Records with field_flags should get FLAGGED status."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            config = _make_config()
+            flagged_rec = MigrationRecord(
+                source_id="001FLAG",
+                source_object="Account",
+                source_data={"Id": "001FLAG", "ABN__c": "83914571673", "ACN__c": "", "Name": "Flagged"},
+                destination_object="Account",
+                transformed_data={"ABN__c": "83914571673", "ACN__c": None, "Name": "Flagged"},
+                status="validated",
+            )
+            flagged_rec.set_field_flag("ABN", "ABR_NOT_REGISTERED")
+            flagged_rec.add_field_comment("ABN", "Not registered on ABR")
+
+            path = generate_migration_csv([flagged_rec], config, tmpdir, "Account")
+
+            with open(path) as f:
+                reader = csv.DictReader(f)
+                rows = list(reader)
+
+            assert len(rows) == 1
+            assert rows[0]["__migration_status"] == STATUS_FLAGGED
+            assert "ABR_NOT_REGISTERED" in rows[0]["__migration_flags"]
+            assert "Not registered" in rows[0]["__migration_comments"]
+
 
 class TestReconciliationCSV:
     def test_generates_reconciliation_file(self):
@@ -147,11 +174,11 @@ class TestAuditCSV:
                     "timestamp": "2024-01-01T00:00:00",
                     "record_id": "001ABC",
                     "field": "ABN__c",
-                    "action": "transform",
+                    "action": "preprocess",
                     "source_value": "83 914 571 673",
                     "target_value": "83914571673",
-                    "rule": "strip_spaces",
-                    "comment": "Spaces removed",
+                    "rule": "strip_all_spaces",
+                    "comment": "Removed spaces from ABN__c before ABR validation",
                 },
             ]
             path = generate_audit_csv(entries, tmpdir, "Account")
@@ -162,3 +189,4 @@ class TestAuditCSV:
                 rows = list(reader)
             assert len(rows) == 1
             assert rows[0]["field"] == "ABN__c"
+            assert rows[0]["action"] == "preprocess"
