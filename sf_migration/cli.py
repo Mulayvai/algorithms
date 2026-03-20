@@ -99,6 +99,129 @@ def validate(excel_file: str) -> None:
         sys.exit(1)
 
 
+@cli.command("batch-migrate")
+@click.option("--config", "-c", type=click.Path(exists=True), help="JSON config file")
+@click.option("--object", "object_name", required=True, help="SObject API name (e.g., Account)")
+@click.option("--content-version-title", help="Title of Excel file in ContentVersion")
+@click.option("--content-version-id", help="ContentVersion Id to download")
+@click.option("--excel-file", type=click.Path(exists=True), help="Local Excel file path")
+@click.option("--where", "where_clause", default="", help="SOQL WHERE clause for source records")
+@click.option("--abr-guid", envvar="ABR_GUID", help="ABR API GUID (or set ABR_GUID env var)")
+@click.option("--batch-size", type=int, default=200, help="Records per batch")
+@click.option("--output-dir", default="migration_output", help="Output directory for reports")
+@click.option("--dry-run", is_flag=True, help="Validate and generate reports without loading")
+@click.option("--force", is_flag=True, help="Force re-run, ignore idempotency checks")
+@click.option("--idempotency-field", help="Custom field for hash-based idempotency")
+@click.option("--log-dir", default="migration_logs", help="Log output directory")
+@click.option("--verbose", "-v", is_flag=True, help="Enable debug logging")
+def batch_migrate(
+    config: str | None,
+    object_name: str,
+    content_version_title: str | None,
+    content_version_id: str | None,
+    excel_file: str | None,
+    where_clause: str,
+    abr_guid: str | None,
+    batch_size: int,
+    output_dir: str,
+    dry_run: bool,
+    force: bool,
+    idempotency_field: str | None,
+    log_dir: str,
+    verbose: bool,
+) -> None:
+    """Run batch migration with ABN/ACN support and CSV reporting.
+
+    Reads mapping rules from an Excel file (local or from Salesforce ContentVersion),
+    processes records with validation and transformation, and generates a CSV report
+    with per-field failure comments.
+
+    Supports any SObject — not limited to Account.
+    """
+    level = logging.DEBUG if verbose else logging.INFO
+    setup_logging(log_dir, level)
+    logger = logging.getLogger(__name__)
+
+    logger.info(f"Starting batch migration for: {object_name}")
+
+    # Build settings
+    if config:
+        settings = MigrationSettings.from_file(config)
+    else:
+        settings = MigrationSettings.from_env()
+
+    # Resolve Excel file
+    resolved_excel = excel_file
+    if not resolved_excel and (content_version_title or content_version_id):
+        from sf_migration.connectors.content_version_loader import ContentVersionLoader
+        from sf_migration.connectors.salesforce_client import SalesforceClient
+
+        sf = SalesforceClient(settings.source, label="source")
+        sf.connect()
+        loader = ContentVersionLoader(sf)
+        tmp_path = loader.download_to_temp(
+            title=content_version_title,
+            content_version_id=content_version_id,
+        )
+        resolved_excel = str(tmp_path)
+        logger.info(f"Downloaded Excel from ContentVersion: {resolved_excel}")
+
+    if not resolved_excel:
+        click.echo("Error: Provide --excel-file, --content-version-title, or --content-version-id")
+        sys.exit(1)
+
+    # Parse Excel
+    from sf_migration.parsers.excel_parser import parse_excel
+
+    migration_config = parse_excel(resolved_excel)
+
+    # Set up ABR client
+    abr_client = None
+    if abr_guid:
+        from sf_migration.connectors.abr_client import ABRClient
+
+        abr_client = ABRClient(guid=abr_guid)
+        logger.info("ABR client initialized")
+    else:
+        logger.info("No ABR GUID provided — ABR lookups will be skipped")
+
+    # Set up Salesforce client
+    from sf_migration.connectors.salesforce_client import SalesforceClient as SFClient
+
+    sf_client = SFClient(settings.source, label="source")
+    if not dry_run:
+        sf_client.connect()
+
+    # Run batch
+    from sf_migration.engines.batch_runner import MigrationBatchRunner
+
+    runner = MigrationBatchRunner(
+        sf_client=sf_client,
+        config=migration_config,
+        abr_client=abr_client,
+        batch_size=batch_size,
+        output_dir=output_dir,
+        dry_run=dry_run,
+        idempotency_field=idempotency_field,
+        force_rerun=force,
+        where_clause=where_clause,
+    )
+
+    try:
+        result = runner.run(object_name)
+        logger.info(
+            f"\nBatch migration complete: "
+            f"{result.successful}/{result.total_records} successful, "
+            f"{result.failed} failed, {result.skipped} skipped"
+        )
+        if result.failed > 0:
+            logger.warning(f"Check {output_dir}/ for CSV report with failure details")
+            sys.exit(1)
+    except Exception as e:
+        logger.error(f"Batch migration failed: {e}", exc_info=True)
+        sys.exit(2)
+
+
 @cli.command()
 @click.argument("output_file", type=click.Path(), default="migration_template.xlsx")
 def template(output_file: str) -> None:
